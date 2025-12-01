@@ -1,0 +1,8 @@
+{
+  "scripts": {
+    "start": "npx http-server -p 8000 --silent"
+  },
+  "dependencies": {
+    "d3.js": "^0.0.2-security"
+  }
+}

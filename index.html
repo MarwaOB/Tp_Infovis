@@ -1,0 +1,406 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Formes</title>
+  <script src="https://d3js.org/d3.v3.min.js"></script>
+  <script src="https://code.jquery.com/jquery-3.5.0.min.js"></script>
+  
+  <script src="https://bl.ocks.org/mbostock/raw/3775583/fisheye.js"></script>
+  
+  <style>
+    #chart {
+      width: 900px;
+      height: 600px;
+      margin-bottom: 20px;
+      box-shadow: 0 8px 24px rgba(0,0,0,0.18);
+      border-radius: 8px;
+      overflow: hidden;
+    }
+    .netnode:hover {
+      cursor: pointer;
+      stroke-width: 3px !important;
+    }
+  </style>
+</head>
+<body>
+
+<div id="chart"></div>
+
+<div style="width:50%; display: flex; justify-content: space-between;">
+  
+  <fieldset style="flex-basis: 45%;">
+    <legend>Sélectionner le mode de visualisation</legend>
+    <input id="mode-force" type="radio" name="displayMode" value="force" checked />Utiliser la Force (Simulée)<br />
+    <input id="mode-fisheye" type="radio" name="displayMode" value="fisheye" />Utiliser Fish Eye (Lentille)<br />
+  </fieldset>
+  
+  <fieldset style="flex-basis: 45%;">
+    <legend>Sélectionner la transition à appliquer</legend>
+    <input id="move" type="checkbox" name="move" value="move" />Déplacement<br />
+    <input id="size" type="checkbox" name="size" value="size" />Taille<br />
+    <input id="color" type="checkbox" name="color" value="color" />Couleur<br /><br />
+    <button onclick="runTransitions()">Appliquer transitions</button>
+    <button onclick="removeTransitions()">Réinitialiser</button>
+  </fieldset>
+</div>
+
+<div style="width:50%">
+  <p>
+    <label for="Anglevar" style="display: inline-block; width: 240px; text-align: right">
+      angle = <span id="nAngle-value">0</span>
+    </label>
+    <input type="range" min="0" max="360" id="Anglevar" value="0" />
+  </p>
+</div>
+
+<script>
+  // Paramètres globaux
+  var width = 900;
+  var height = 600;
+
+  var color = d3.scale.linear()
+    .range(["steelblue", "brown"])
+    .interpolate(d3.interpolateHcl)
+    .domain([0, 200]);
+
+  var svg = d3.select("#chart")
+    .append('svg')
+    .attr('width', width)
+    .attr('height', height)
+    .attr('preserveAspectRatio', 'xMidYMid meet');
+
+  // Dégradé d'arrière-plan
+  var defs = svg.append('defs');
+  var grad = defs.append('linearGradient').attr('id', 'bgGrad').attr('x1', '0%').attr('y1', '0%').attr('x2', '100%').attr('y2', '100%');
+  grad.append('stop').attr('offset', '0%').attr('stop-color', '#f6f9ff');
+  grad.append('stop').attr('offset', '100%').attr('stop-color', '#e8f0fb');
+  svg.append('rect').attr('x', 0).attr('y', 0).attr('width', width).attr('height', height).attr('fill', 'url(#bgGrad)');
+
+  // Variables de l'état du réseau
+  var netG = null; // Groupe SVG pour le réseau
+  var netTranslate = { x: 0, y: 0 };
+  var netAngle = 0;
+  var netNodes = [];
+  var netLinks = [];
+
+  // Variables pour la simulation
+  var forceSimulation = null; // Stocke la simulation de force D3
+  var fishEye = null; // Stocke l'objet fisheye D3
+
+  // Variables pour les données originales (pour le mode fisheye)
+  var originalNodes = []; 
+  var originalLinks = [];
+
+  //////////////////////////////////////////////////////
+
+  // Fonction de bascule entre les modes
+  function toggleMode(mode) {
+    if (!netG || netNodes.length === 0) return;
+
+    if (mode === 'force') {
+      console.log('Activer le mode Force (Simulation)');
+      useForceSimulation();
+      // Désactiver les événements de souris pour le fisheye
+      svg.on('mousemove', null); 
+    } else if (mode === 'fisheye') {
+      console.log('Activer le mode Fish Eye');
+      // Réinitialiser les positions aux coordonnées initiales (pour le fisheye)
+      netNodes.forEach((d, i) => {
+        d.x = originalNodes[i].x;
+        d.y = originalNodes[i].y;
+      });
+      // Arrêter la simulation de force si elle est active
+      if (forceSimulation) forceSimulation.stop(); 
+      // Rendu initial avant le fisheye
+      updatePositions(500); 
+      // Activer l'effet fisheye après un court délai pour la transition
+      setTimeout(useFishEye, 600); 
+    }
+  }
+
+  // Fonction pour initialiser et exécuter la simulation de force
+ // Fonction pour initialiser et exécuter la simulation de force
+  function useForceSimulation() {
+    // Si la simulation existe, la stopper
+    if (forceSimulation) forceSimulation.stop();
+
+    // Créer la simulation avec une force de répulsion (charge) faible.
+    forceSimulation = d3.layout.force()
+      .size([width, height])
+      .nodes(netNodes)
+      .links(netLinks)
+      .linkDistance(300) // Réduit la distance par défaut (pour un graphique plus compact)
+      .charge(-100)      // FORCE DE RÉPULSION FAIBLE (Poids faible)
+      .start();
+
+    // Mettre à jour les positions du réseau à chaque "tick"
+    forceSimulation.on("tick", function() {
+      // Les liens
+      netG.selectAll('line.netlink')
+        .attr('x1', function(d) { return d.source.x; })
+        .attr('y1', function(d) { return d.source.y; })
+        .attr('x2', function(d) { return d.target.x; })
+        .attr('y2', function(d) { return d.target.y; });
+
+      // Les nœuds
+      netG.selectAll('circle.netnode')
+        .attr('cx', function(d) { return d.x; })
+        .attr('cy', function(d) { return d.y; });
+      
+      // Les étiquettes
+      netG.selectAll('text.netlabel')
+        .attr('x', function(d) { return d.x; })
+        .attr('y', function(d) { return d.y - 12; });
+    });
+    
+    // Rendre les nœuds déplaçables dans le mode force
+    netG.selectAll('circle.netnode').call(forceSimulation.drag);
+  }
+  // Fonction pour initialiser l'effet Fish Eye
+  function useFishEye() {
+    // Initialiser l'objet fisheye (compatible D3 v3)
+    // Facteur d'amplification de 3
+    fishEye = d3.fisheye.circular().radius(120).distortion(3);
+
+    // Événement de la souris pour appliquer l'effet
+    svg.on("mousemove", function() {
+      // Appliquer la transformation fisheye aux coordonnées de la souris
+      fishEye.focus(d3.mouse(this)); 
+
+      // Mettre à jour les positions des nœuds et des étiquettes
+      netG.selectAll('circle.netnode').each(function(d) { 
+        fishEye({ x: d.x, y: d.y }); 
+        d3.select(this).attr('cx', d.x).attr('cy', d.y);
+      });
+
+      netG.selectAll('text.netlabel').each(function(d) { 
+        d3.select(this).attr('x', d.x).attr('y', d.y - 12);
+      });
+
+      // Mettre à jour les positions des liens
+      netG.selectAll('line.netlink')
+        .attr('x1', function(d) { return d.source.x; })
+        .attr('y1', function(d) { return d.source.y; })
+        .attr('x2', function(d) { return d.target.x; })
+        .attr('y2', function(d) { return d.target.y; });
+    });
+    
+    // Retirer le comportement de glisser-déposer de la force
+    netG.selectAll('circle.netnode').on(".drag", null);
+  }
+
+  function removeTransitions() {
+    // reset network transform + visuals
+    if (netG) {
+      netTranslate = { x: 0, y: 0 };
+      netAngle = 0;
+      netG.transition().duration(500).attr('transform', 'translate(0,0) rotate(0 ' + (width/2) + ' ' + (height/2) + ')');
+      
+      // Réinitialisation des styles visuels
+      netG.selectAll('circle.netnode')
+        .transition().duration(500)
+        .attr('r', 8)
+        .style('fill', '#ff9f43');
+      netG.selectAll('line.netlink')
+        .transition().duration(500)
+        .style('stroke', '#7d9ec0')
+        .attr('stroke-width', function(d) { return Math.max(1, Math.log(d.weight + 1)); });
+      netG.selectAll('text.netlabel')
+        .transition().duration(500)
+        .style('fill', '#243447');
+    }
+  }
+
+  function runTransitions() {
+    var moveCheckboxSelected = d3.select("#move").property("checked");
+    var sizeCheckboxSelected = d3.select("#size").property("checked");
+    var colorCheckboxSelected = d3.select("#color").property("checked");
+
+    if (!moveCheckboxSelected && !sizeCheckboxSelected && !colorCheckboxSelected) {
+      return;
+    }
+
+    if (!netG) return; 
+
+    // Move: translate the whole network group
+    if (moveCheckboxSelected) {
+      netTranslate = { x: 30, y: -20 };
+    } else {
+      netTranslate = { x: 0, y: 0 };
+    }
+
+    // Size: change node radius and link widths
+    if (sizeCheckboxSelected) {
+      netG.selectAll('circle.netnode').transition().duration(1000).attr('r', 14);
+      netG.selectAll('line.netlink').transition().duration(1000).attr('stroke-width', function(d) { return Math.max(2, Math.log(d.weight + 1) * 2); });
+    } else {
+      netG.selectAll('circle.netnode').transition().duration(1000).attr('r', 8);
+      netG.selectAll('line.netlink').transition().duration(1000).attr('stroke-width', function(d) { return Math.max(1, Math.log(d.weight + 1)); });
+    }
+
+    // Color: change node and link colors
+    if (colorCheckboxSelected) {
+      netG.selectAll('circle.netnode').transition().duration(1000).style('fill', '#2ecc71');
+      netG.selectAll('line.netlink').transition().duration(1000).style('stroke', '#ff6b6b');
+      netG.selectAll('text.netlabel').transition().duration(1000).style('fill', '#1b2b3a');
+    } else {
+      netG.selectAll('circle.netnode').transition().duration(1000).style('fill', '#ff9f43');
+      netG.selectAll('line.netlink').transition().duration(1000).style('stroke', '#7d9ec0');
+      netG.selectAll('text.netlabel').transition().duration(1000).style('fill', '#243447');
+    }
+
+    // Apply combined transform (translate + rotate) with transition
+    netG.transition().duration(1000).attr('transform', 'translate(' + netTranslate.x + ',' + netTranslate.y + ') rotate(' + netAngle + ' ' + (width/2) + ' ' + (height/2) + ')');
+  }
+
+  // Rotation de l'angle lors du changement de l'input range
+  $(document).on('input change', '#Anglevar', function () {
+    var angle = $(this).val();
+    $('#nAngle-value').html(angle);
+    updateAngle(angle);
+  });
+
+  // Gestionnaires d'événements pour les boutons radio
+  d3.selectAll('input[name="displayMode"]').on('change', function() {
+    toggleMode(this.value);
+  });
+  
+  // Exécute les transitions lorsque les cases à cocher changent
+  d3.selectAll('#move,#size,#color').on('change', runTransitions);
+
+  updateAngle(0);
+
+  function updateAngle(nAngle) {
+    // update global angle and apply transform to network group (if present)
+    netAngle = +nAngle;
+    if (netG) {
+      netG.attr('transform', 'translate(' + netTranslate.x + ',' + netTranslate.y + ') rotate(' + netAngle + ' ' + (width/2) + ' ' + (height/2) + ')');
+    }
+  }
+
+  // Fonction pour mettre à jour les positions du réseau (utilisée lors de la transition Fisheye)
+  function updatePositions(duration) {
+      // Les liens
+      netG.selectAll('line.netlink').transition().duration(duration)
+        .attr('x1', function(d) { return d.source.x; })
+        .attr('y1', function(d) { return d.source.y; })
+        .attr('x2', function(d) { return d.target.x; })
+        .attr('y2', function(d) { return d.target.y; });
+
+      // Les nœuds
+      netG.selectAll('circle.netnode').transition().duration(duration)
+        .attr('cx', function(d) { return d.x; })
+        .attr('cy', function(d) { return d.y; });
+      
+      // Les étiquettes
+      netG.selectAll('text.netlabel').transition().duration(duration)
+        .attr('x', function(d) { return d.x; })
+        .attr('y', function(d) { return d.y - 12; });
+  }
+
+  // Charge et analyse les données du réseau
+  function loadFootballData() {
+    var url = 'data/football_data_unprocessed.txt';
+    d3.text(url, function(err, raw) {
+      if (err) {
+        console.error('Erreur lors du chargement des données:', err);
+        return;
+      }
+
+      var lines = raw.split(/\r?\n/);
+      var mode = null;
+      var nodes = [];
+      var links = [];
+
+      lines.forEach(function(line) {
+        if (!line) return;
+        line = line.trim();
+        if (line.indexOf('*Vertices') === 0) { mode = 'vertices'; return; }
+        if (line.indexOf('*Arcs') === 0) { mode = 'arcs'; return; }
+        if (line.indexOf('*Edges') === 0) { mode = 'edges'; return; }
+
+        if (mode === 'vertices') {
+          var m = line.match(/^(\d+)\s+"([^\"]+)"\s+([0-9.eE+-]+)\s+([0-9.eE+-]+)\s+([0-9.eE+-]+)/);
+          if (m) {
+            var id = +m[1];
+            var code = m[2];
+            // Les coordonnées x/y du fichier sont les coordonnées de départ (mode fisheye)
+            var x = +m[3] * width; 
+            var y = +m[4] * height;
+            nodes.push({ id: id, code: code, x: x, y: y });
+          }
+        } else if (mode === 'arcs' || mode === 'edges') {
+          var parts = line.split(/\s+/);
+          if (parts.length >= 3) {
+            var s = +parts[0];
+            var t = +parts[1];
+            var w = +parts[2];
+            links.push({ source: s - 1, target: t - 1, weight: w });
+          }
+        }
+      });
+
+      netG = svg.append('g').attr('class', 'network');
+
+      // Stockage des nœuds/liens globaux et des positions originales
+      netNodes = nodes;
+      netLinks = links;
+      originalNodes = nodes.map(d => ({...d})); // Copie pour le mode fisheye
+      originalLinks = links.map(d => ({...d})); // Copie des liens (même si les positions sont dans les nœuds)
+
+      // Dessin des liens
+      netG.selectAll('line.netlink')
+        .data(links)
+        .enter()
+        .append('line')
+        .attr('class', 'netlink')
+        .attr('x1', function(d) { return nodes[d.source].x; })
+        .attr('y1', function(d) { return nodes[d.source].y; })
+        .attr('x2', function(d) { return nodes[d.target].x; })
+        .attr('y2', function(d) { return nodes[d.target].y; })
+        .attr('stroke', '#7d9ec0')
+        .attr('stroke-width', function(d) { return Math.max(1, Math.log(d.weight + 1)); })
+        .style('opacity', 0.8);
+
+      // Dessin des nœuds
+      netG.selectAll('circle.netnode')
+        .data(nodes)
+        .enter()
+        .append('circle')
+        .attr('class', 'netnode')
+        .attr('cx', function(d) { return d.x; })
+        .attr('cy', function(d) { return d.y; })
+        .attr('r', 8)
+        .style('fill', '#ff9f43')
+        .style('stroke', '#6b4f2f')
+        .style('stroke-width', 1.2)
+        .style('opacity', 0.95);
+
+      // Dessin des étiquettes
+      netG.selectAll('text.netlabel')
+        .data(nodes)
+        .enter()
+        .append('text')
+        .attr('class', 'netlabel')
+        .attr('x', function(d) { return d.x; })
+        .attr('y', function(d) { return d.y - 12; })
+        .attr('text-anchor', 'middle')
+        .style('font-size', '12px')
+        .style('font-family', 'Segoe UI, Roboto, Arial, sans-serif')
+        .style('fill', '#243447')
+        .text(function(d) { return d.code; });
+
+      // Initialiser avec le mode "Force" par défaut
+      toggleMode('force'); 
+      
+      // Appliquer les transitions initiales
+      runTransitions();
+    });
+  }
+
+  // Appel au chargement des données
+  loadFootballData();
+</script>
+
+</body>
+</html>
